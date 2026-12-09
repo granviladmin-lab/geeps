@@ -51,7 +51,7 @@ class MainActivity : Activity() {
     private lateinit var pin: Marker
     private lateinit var routeLine: Polyline
     private val wpMarkers = mutableListOf<Marker>()
-    private var drawnRouteVersion = -1
+    private var drawnRouteKey = ""
 
     private lateinit var tabPin: TextView
     private lateinit var tabRoute: TextView
@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private lateinit var info: TextView
     private lateinit var routeRow: View
     private lateinit var btnLoop: TextView
+    private lateinit var btnTravel: TextView
     private lateinit var speeds: LinearLayout
     private lateinit var swDrift: Switch
     private lateinit var swJoy: Switch
@@ -113,6 +114,7 @@ class MainActivity : Activity() {
         info = findViewById(R.id.info)
         routeRow = findViewById(R.id.routeRow)
         btnLoop = findViewById(R.id.btnLoop)
+        btnTravel = findViewById(R.id.btnTravel)
         speeds = findViewById(R.id.speeds)
         swDrift = findViewById(R.id.swDrift)
         swJoy = findViewById(R.id.swJoy)
@@ -177,9 +179,17 @@ class MainActivity : Activity() {
     private fun setupControls() {
         tabPin.setOnClickListener { setMode(Engine.Mode.PIN) }
         tabRoute.setOnClickListener { setMode(Engine.Mode.ROUTE) }
-        findViewById<View>(R.id.btnUndo).setOnClickListener { Engine.undoWaypoint() }
-        findViewById<View>(R.id.btnClear).setOnClickListener { Engine.clearRoute() }
+        findViewById<View>(R.id.btnUndo).setOnClickListener {
+            if (Engine.running) toast("Stop spoofing to remove waypoints") else Engine.undoWaypoint()
+        }
+        findViewById<View>(R.id.btnClear).setOnClickListener {
+            if (Engine.running) toast("Stop spoofing to clear the route")
+            else if (Engine.route.isNotEmpty()) AlertDialog.Builder(this).setMessage("Clear all ${Engine.route.size} waypoints?")
+                .setPositiveButton("Clear") { _, _ -> Engine.clearRoute() }.setNegativeButton("Cancel", null).show()
+        }
         btnLoop.setOnClickListener { Engine.loop = !Engine.loop; Engine.changed() }
+        btnTravel.setOnClickListener { Engine.travel = !Engine.travel; Engine.changed() }
+        findViewById<View>(R.id.btnSchedule).setOnClickListener { scheduleDialog() }
 
         presets.forEach { (name, mph) ->
             val chip = chip("$name ${mph.toInt()}")
@@ -262,12 +272,16 @@ class MainActivity : Activity() {
         info.text = when {
             routeMode -> {
                 val n = Engine.route.size
-                if (n < 2) "Tap the map to add waypoints ($n so far)"
-                else {
-                    val len = Engine.routeLength()
-                    val eta = len / Engine.speed
-                    val head = if (running && Engine.finished) "Route finished · " else ""
-                    "$head$n waypoints · ${fmtDist(len)} · ${fmtTime(eta)} at ${fmtSpeed(Engine.speed)}"
+                when {
+                    running -> Engine.routeStatus()
+                    n < 2 -> "Tap the map to add waypoints ($n so far)"
+                    else -> {
+                        val stays = Engine.totalDwell()
+                        val stayTxt = if (stays > 0) " · stays ${fmtDwell(stays)}" else " · tap a waypoint to set a stay time"
+                        val move = if (Engine.travel) "${fmtDist(Engine.routeLength())} at ${fmtSpeed(Engine.speed)}" else "jumping"
+                        "$n waypoints · $move$stayTxt · total ${fmtTime(Engine.routeDuration())}" +
+                            if (Engine.loop) " per lap" else ""
+                    }
                 }
             }
             running && swJoy.isChecked -> "Drag the joystick to walk · ${fmtSpeed(Engine.speed)} max"
@@ -277,6 +291,7 @@ class MainActivity : Activity() {
 
         routeRow.visibility = if (routeMode) View.VISIBLE else View.GONE
         btnLoop.isSelected = Engine.loop
+        btnTravel.text = if (Engine.travel) "Drive between" else "Jump between"
         swJoy.visibility = if (routeMode) View.INVISIBLE else View.VISIBLE
         val showJoy = running && !routeMode && swJoy.isChecked
         joystick.visibility = if (showJoy) View.VISIBLE else View.GONE
@@ -301,30 +316,40 @@ class MainActivity : Activity() {
         pin.position = here
         pin.setVisible(!routeMode || running || Engine.route.isEmpty())
         pin.isDraggable = !routeMode
-        if (drawnRouteVersion != Engine.routeVersion || routeLine.actualPoints.size != routeDrawPoints().size) drawRoute()
+        val key = "${Engine.routeVersion}/${Engine.mode}/${Engine.loop}/${if (running) Engine.atStop else -2}/${Engine.finished}"
+        if (key != drawnRouteKey) { drawnRouteKey = key; drawRoute() }
         if (running && (Engine.curSpeed > 0) && !map.boundingBox.contains(here)) map.controller.animateTo(here)
         map.invalidate()
     }
 
     private fun routeDrawPoints(): List<GeoPoint> {
         val pts = Engine.route.map { GeoPoint(it.lat, it.lng) }.toMutableList()
-        if (Engine.loop && pts.size > 2) pts += pts.first()
+        if (Engine.loop && pts.size >= 2) pts += pts.first()
         return if (Engine.mode == Engine.Mode.ROUTE) pts else emptyList()
     }
 
     private fun drawRoute() {
-        drawnRouteVersion = Engine.routeVersion
         routeLine.setPoints(routeDrawPoints())
         wpMarkers.forEach { map.overlays.remove(it) }
         wpMarkers.clear()
         if (Engine.mode == Engine.Mode.ROUTE) {
-            Engine.route.forEach { p ->
+            Engine.route.forEachIndexed { i, p ->
+                val current = Engine.running && Engine.atStop == i
+                val (icon, anchorV) = wpIcon(i + 1, p.dwell, current)
                 val m = Marker(map).apply {
                     position = GeoPoint(p.lat, p.lng)
-                    icon = getDrawable(R.drawable.wp)
-                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    this.icon = icon
+                    setAnchor(Marker.ANCHOR_CENTER, anchorV)
                     infoWindow = null
-                    setOnMarkerClickListener { _, _ -> true }
+                    isDraggable = true
+                    setOnMarkerClickListener { _, _ -> waypointDialog(i); true }
+                    setOnMarkerDragListener(object : Marker.OnMarkerDragListener {
+                        override fun onMarkerDrag(m: Marker) {}
+                        override fun onMarkerDragStart(m: Marker) {}
+                        override fun onMarkerDragEnd(m: Marker) {
+                            if (i < Engine.route.size) Engine.moveWaypoint(i, P(m.position.latitude, m.position.longitude))
+                        }
+                    })
                 }
                 wpMarkers += m
                 map.overlays.add(map.overlays.indexOf(pin), m)
@@ -340,8 +365,10 @@ class MainActivity : Activity() {
         Engine.loop = prefs.getBoolean("loop", false)
         Engine.mode = if (prefs.getString("mode", "PIN") == "ROUTE") Engine.Mode.ROUTE else Engine.Mode.PIN
         val r = prefs.getString("route", "") ?: ""
+        Engine.travel = prefs.getBoolean("travel", true)
         Engine.setRoute(r.split(";").mapNotNull { s ->
-            val ab = s.split(","); if (ab.size == 2) P(ab[0].toDouble(), ab[1].toDouble()) else null
+            val ab = s.split(",")
+            if (ab.size >= 2) P(ab[0].toDouble(), ab[1].toDouble(), ab.getOrNull(2)?.toIntOrNull() ?: 0) else null
         })
     }
 
@@ -352,7 +379,8 @@ class MainActivity : Activity() {
             .putBoolean("drift", Engine.drift).putBoolean("loop", Engine.loop)
             .putBoolean("joy", swJoy.isChecked)
             .putString("mode", Engine.mode.name)
-            .putString("route", Engine.route.joinToString(";") { "${it.lat},${it.lng}" })
+            .putBoolean("travel", Engine.travel)
+            .putString("route", Engine.route.joinToString(";") { "${it.lat},${it.lng},${it.dwell}" })
             .putFloat("zoom", map.zoomLevelDouble.toFloat())
             .apply()
     }
@@ -574,6 +602,114 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
             .show()
     }
+
+    // ---------- timed waypoints ----------
+
+    /** Numbered waypoint dot with its stay time underneath. Returns the drawable and its vertical anchor. */
+    private fun wpIcon(n: Int, dwell: Int, current: Boolean): Pair<android.graphics.drawable.Drawable, Float> {
+        val d = resources.displayMetrics.density
+        val accent = getColor(R.color.accent)
+        val txt = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 12 * d; typeface = android.graphics.Typeface.DEFAULT_BOLD
+            textAlign = android.graphics.Paint.Align.CENTER
+        }
+        val label = if (dwell > 0) fmtDwell(dwell) else null
+        val r = 13 * d
+        val labelW = label?.let { txt.measureText(it) + 14 * d } ?: 0f
+        val w = maxOf(2 * r + 6 * d, labelW).toInt() + 2
+        val h = (2 * r + 6 * d + if (label != null) 22 * d else 0f).toInt()
+        val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(bmp)
+        val cx = w / 2f; val cy = r + 3 * d
+        val fill = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        fill.color = if (current) accent else 0xFFFFFFFF.toInt()
+        c.drawCircle(cx, cy, r, fill)
+        fill.style = android.graphics.Paint.Style.STROKE; fill.strokeWidth = 3 * d; fill.color = accent
+        c.drawCircle(cx, cy, r, fill)
+        txt.color = 0xFF0E1116.toInt()
+        c.drawText("$n", cx, cy - (txt.ascent() + txt.descent()) / 2, txt)
+        if (label != null) {
+            val top = 2 * r + 8 * d
+            val bg = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = 0xF0151A21.toInt() }
+            c.drawRoundRect(cx - labelW / 2, top, cx + labelW / 2, top + 19 * d, 9 * d, 9 * d, bg)
+            txt.color = accent
+            c.drawText(label, cx, top + 9.5f * d - (txt.ascent() + txt.descent()) / 2, txt)
+        }
+        return android.graphics.drawable.BitmapDrawable(resources, bmp) to (cy / h)
+    }
+
+    private fun waypointDialog(i: Int) {
+        if (i >= Engine.route.size) return
+        val p = Engine.route[i]
+        val input = EditText(this).apply {
+            hint = "Minutes to stay (0 = pass through)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            if (p.dwell > 0) setText(fmtNum(p.dwell / 60.0))
+            setSelectAllOnFocus(true)
+        }
+        val presetsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(0, 5, 10, 15, 30, 45, 60, 120).forEach { m ->
+            presetsRow.addView(chip(if (m == 0) "None" else if (m < 60) "$m min" else "${m / 60} h").apply {
+                setOnClickListener { input.setText(if (m == 0) "0" else "$m"); input.setSelection(input.text.length) }
+            })
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(4), dp(22), 0)
+            addView(TextView(this@MainActivity).apply {
+                text = String.format(Locale.US, "%.6f, %.6f", p.lat, p.lng)
+                setTextColor(getColor(R.color.muted)); typeface = android.graphics.Typeface.MONOSPACE
+            })
+            addView(input)
+            addView(android.widget.HorizontalScrollView(this@MainActivity).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(0, dp(8), 0, 0)
+                addView(presetsRow)
+            })
+        }
+        val b = AlertDialog.Builder(this)
+            .setTitle("Waypoint ${i + 1} · stay time")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val min = input.text.toString().trim().ifEmpty { "0" }.toDoubleOrNull()
+                if (min == null || min < 0 || min > 24 * 60) toast("Enter 0 to 1440 minutes")
+                else Engine.setDwell(i, kotlin.math.round(min * 60).toInt())
+            }
+            .setNegativeButton("Cancel", null)
+        if (!Engine.running) b.setNeutralButton("Delete") { _, _ -> Engine.removeWaypoint(i) }
+        b.show()
+    }
+
+    private fun scheduleDialog() {
+        val r = Engine.route
+        if (r.isEmpty()) { toast("Tap the map to add waypoints first"); return }
+        val rows = r.mapIndexed { i, p ->
+            val stay = if (p.dwell > 0) "stay ${fmtDwell(p.dwell)}" else "pass through"
+            val nx = Engine.next(i)
+            val leg = when {
+                nx == null -> "end"
+                Engine.travel -> "then ${fmtDist(Engine.dist(p, r[nx]))} to ${nx + 1}"
+                else -> "then jump to ${nx + 1}"
+            }
+            val now = if (Engine.running && Engine.atStop == i) "▶ " else ""
+            "$now${i + 1}.  $stay · $leg"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Schedule · ${fmtTime(Engine.routeDuration())}${if (Engine.loop) " per lap" else ""}")
+            .setItems(rows.toTypedArray()) { _, which -> waypointDialog(which) }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun fmtDwell(sec: Int): String = when {
+        sec >= 3600 && sec % 3600 == 0 -> "${sec / 3600} h"
+        sec >= 3600 -> "${sec / 3600} h ${(sec % 3600) / 60} min"
+        sec % 60 == 0 -> "${sec / 60} min"
+        sec < 60 -> "${sec}s"
+        else -> "${sec / 60}m ${sec % 60}s"
+    }
+
+    private fun fmtNum(v: Double) = if (v == kotlin.math.floor(v)) v.toLong().toString() else String.format(Locale.US, "%.2f", v).trimEnd('0')
 
     // ---------- helpers ----------
 

@@ -5,6 +5,7 @@ Fakes the device's location system-wide through Android's mock location API (GPS
 ## Features
 - **Pin**: tap the map (or drag the pin) to teleport. While running, taps teleport live.
 - **Route**: tap waypoints, pick a speed (Walk 3 / Jog 6 / Bike 12 / Car 35 / Highway 65 mph or custom), optional Loop. Reports real speed and bearing.
+- **Timed waypoints (v2)**: tap a waypoint to set how long to stay there (e.g. 1 for 5 min, 2 for 30 min, 3 for 25 min). GEEPS waits at each one, then drives to the next at the chosen speed, or jumps there instantly with **Jump between**. **Schedule** lists every stop with its stay and leg distance. While running, the panel and notification show a countdown ("At waypoint 2 of 3 · 24:13 left"). Long-press and drag a waypoint to move it.
 - **Joystick**: in Pin mode while running, walk or drive around with an on-screen stick (top speed = selected speed).
 - **Natural drift**: a few metres of GPS wander plus varying accuracy, so the fix doesn't look frozen.
 - **Search**: place names (Android Geocoder, OpenStreetMap Nominatim fallback) or `lat, lng`.

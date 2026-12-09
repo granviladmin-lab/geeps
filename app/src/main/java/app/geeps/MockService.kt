@@ -152,7 +152,7 @@ class MockService : Service() {
             Intent(this, MockService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_IMMUTABLE)
         val text = String.format(Locale.US, "%.5f, %.5f", Engine.lat, Engine.lng) +
             when {
-                Engine.mode == Engine.Mode.ROUTE && Engine.finished -> " · route finished"
+                Engine.mode == Engine.Mode.ROUTE -> " · " + Engine.routeStatus()
                 Engine.curSpeed > 0 -> String.format(Locale.US, " · %.0f mph", Engine.curSpeed / 0.44704)
                 else -> ""
             }

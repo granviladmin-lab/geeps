@@ -8,7 +8,8 @@ import kotlin.math.hypot
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-data class P(val lat: Double, val lng: Double)
+/** A point; in a route, [dwell] is how long to stay there, in seconds. */
+data class P(val lat: Double, val lng: Double, val dwell: Int = 0)
 
 /**
  * The simulated position and how it moves. Lives in the app process and is
@@ -27,6 +28,7 @@ object Engine {
     var speed = 1.34           // m/s, used by route and joystick
     var drift = true
     var loop = false
+    var travel = true          // false = jump straight to the next waypoint
 
     val route = mutableListOf<P>()
     var routeVersion = 0
@@ -42,8 +44,12 @@ object Engine {
     var finished = false
     var error: String? = null
 
-    private var seg = 0
+    private var seg = 0        // segment being driven: route[seg] -> route[next(seg)]
     private var segPos = 0.0
+    var atStop = -1            // index of the waypoint we're waiting at, -1 while moving
+        private set
+    var dwellLeft = 0.0        // seconds left at atStop
+        private set
     private var dx = 0.0      // drift offset in metres (east, north)
     private var dy = 0.0
     private val rnd = Random()
@@ -58,14 +64,34 @@ object Engine {
     fun addWaypoint(p: P) { route.add(p); routeVersion++; changed() }
     fun undoWaypoint() { if (route.isNotEmpty()) { route.removeAt(route.size - 1); routeVersion++; changed() } }
     fun clearRoute() { route.clear(); routeVersion++; changed() }
+    fun moveWaypoint(i: Int, p: P) { route[i] = route[i].copy(lat = p.lat, lng = p.lng); routeVersion++; changed() }
+    fun removeWaypoint(i: Int) { route.removeAt(i); routeVersion++; changed() }
+    fun setDwell(i: Int, seconds: Int) {
+        val old = route[i].dwell
+        route[i] = route[i].copy(dwell = seconds.coerceAtLeast(0))
+        if (running && atStop == i) dwellLeft = (dwellLeft + seconds - old).coerceAtLeast(0.0)
+        routeVersion++; changed()
+    }
     fun setRoute(ps: List<P>) { route.clear(); route.addAll(ps); routeVersion++ }
+
+    /** Next waypoint after i, or null at the end of a non-looping route. */
+    fun next(i: Int): Int? = when {
+        i + 1 < route.size -> i + 1
+        loop && route.size >= 2 -> 0
+        else -> null
+    }
 
     fun routeLength(): Double {
         var d = 0.0
         for (i in 1 until route.size) d += dist(route[i - 1], route[i])
-        if (loop && route.size > 2) d += dist(route.last(), route.first())
+        if (loop && route.size >= 2) d += dist(route.last(), route.first())
         return d
     }
+
+    fun totalDwell(): Int = route.sumOf { it.dwell }
+
+    /** One pass (one lap if looping): stay times plus driving time. */
+    fun routeDuration(): Double = totalDwell() + if (travel) routeLength() / speed else 0.0
 
     /** Called when spoofing begins. */
     fun start() {
@@ -76,13 +102,14 @@ object Engine {
             seg = 0; segPos = 0.0
             lat = route[0].lat; lng = route[0].lng
             bearing = bearingDeg(route[0], route[1]).toFloat()
+            arrive(0)
         }
     }
 
     fun tick(dt: Double) {
         curSpeed = 0f
         when (mode) {
-            Mode.ROUTE -> if (route.size >= 2 && !finished) advanceRoute(speed * dt)
+            Mode.ROUTE -> if (route.size >= 2 && !finished) advanceRoute(dt)
             Mode.PIN -> {
                 val m = hypot(joyX, joyY).coerceAtMost(1f)
                 if (m > 0.08f) {
@@ -111,30 +138,66 @@ object Engine {
 
     fun accuracy(): Float = if (drift) (3.0 + hypot(dx, dy) + rnd.nextDouble()).toFloat() else 3f
 
-    private fun segCount() = if (loop && route.size > 2) route.size else route.size - 1
+    private fun arrive(i: Int) {
+        atStop = i; seg = i; segPos = 0.0
+        lat = route[i].lat; lng = route[i].lng
+        dwellLeft = route[i].dwell.toDouble()
+    }
 
-    private fun advanceRoute(d0: Double) {
-        var d = d0
+    private fun advanceRoute(dt: Double) {
+        var t = dt
         var guard = 0
-        while (d > 0 && guard++ < 10_000) {
-            val a = route[seg]; val b = route[(seg + 1) % route.size]
-            val left = dist(a, b) - segPos
-            if (d < left) { segPos += d; d = 0.0 }
-            else {
-                d -= left; seg++; segPos = 0.0
-                if (seg >= segCount()) {
-                    if (loop && route.size > 2) seg = 0
-                    else { seg = segCount() - 1; segPos = dist(route[seg], route[seg + 1]); finished = true; break }
+        while (t > 0 && !finished && guard++ < 1000) {
+            if (atStop >= 0) {
+                if (dwellLeft > t) { dwellLeft -= t; t = 0.0; break }
+                t -= dwellLeft; dwellLeft = 0.0
+                val nx = next(atStop)
+                if (nx == null) { finished = true; break }
+                if (!travel) {
+                    arrive(nx)
+                    if (route[nx].dwell == 0) t = 0.0   // nothing to wait for: one jump per tick
+                    continue
                 }
+                seg = atStop; segPos = 0.0; atStop = -1
+            } else {
+                val nx = next(seg) ?: run { finished = true; return }
+                val a = route[seg]; val b = route[nx]
+                val left = dist(a, b) - segPos
+                val d = speed * t
+                if (d < left) { segPos += d; t = 0.0 }
+                else { t -= left / speed; arrive(nx) }
             }
         }
-        val a = route[seg]; val b = route[(seg + 1) % route.size]
+        if (atStop >= 0) { curSpeed = 0f; return }
+        val nx = next(seg) ?: return
+        val a = route[seg]; val b = route[nx]
         val len = dist(a, b)
         val f = if (len > 0) (segPos / len).coerceIn(0.0, 1.0) else 1.0
         lat = a.lat + (b.lat - a.lat) * f
         lng = a.lng + (b.lng - a.lng) * f
         if (len > 0) bearing = bearingDeg(a, b).toFloat()
-        curSpeed = if (finished) 0f else speed.toFloat()
+        curSpeed = speed.toFloat()
+    }
+
+    /** What the route is doing right now, for the panel and notification. */
+    fun routeStatus(): String {
+        val n = route.size
+        return when {
+            finished -> "Route finished at waypoint $n"
+            atStop >= 0 && route[atStop].dwell > 0 -> "At waypoint ${atStop + 1} of $n · ${clock(dwellLeft)} left"
+            atStop >= 0 -> "At waypoint ${atStop + 1} of $n"
+            else -> {
+                val nx = next(seg) ?: return ""
+                val left = dist(route[seg], route[nx]) - segPos
+                "Heading to waypoint ${nx + 1} · ${clock(left / speed)}"
+            }
+        }
+    }
+
+    fun clock(sec: Double): String {
+        val t = kotlin.math.ceil(sec).toLong().coerceAtLeast(0)
+        return if (t >= 3600) String.format(java.util.Locale.US, "%d:%02d:%02d", t / 3600, (t % 3600) / 60, t % 60)
+        else String.format(java.util.Locale.US, "%d:%02d", t / 60, t % 60)
     }
 
     fun dist(a: P, b: P): Double {
