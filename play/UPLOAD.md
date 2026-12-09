@@ -3,7 +3,7 @@
 Files:
 - `../out/GEEPS.aab` (signed release bundle; rebuild with `./build.sh release`)
 - `graphics/icon-512.png`, `graphics/feature-1024x500.png`
-- Phone screenshots: at least 2 (portrait, e.g. from the S24)
+- `screenshots/` 1–5 (1080×2085, phone): pin + expiry, timed route, route running, schedule, dark map + joystick
 - `listing.md` (copy-paste text), `privacy-policy.html` (must be hosted at a public URL)
 
 Upload key: `../keys/upload.jks` + `keys/keystore.properties` (password inside). NOT in git.

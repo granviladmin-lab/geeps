@@ -98,6 +98,11 @@ class MainActivity : Activity() {
             findViewById<View>(R.id.bottom).layoutParams.width = dp(460)
         map.controller.setZoom(prefs.getFloat("zoom", 16f).toDouble())
         map.controller.setCenter(GeoPoint(Engine.lat, Engine.lng))
+        map.addOnFirstLayoutListener { _, _, _, _, _ ->
+            val gp = GeoPoint(Engine.lat, Engine.lng)
+            map.controller.setCenter(gp)
+            map.post { if (Engine.mode == Engine.Mode.ROUTE && Engine.route.size >= 2) fitRoute() else focus(gp, animate = false) }
+        }
         refresh()
     }
 
@@ -255,6 +260,7 @@ class MainActivity : Activity() {
     private fun setMode(m: Engine.Mode) {
         if (Engine.running) { toast("Stop spoofing to switch modes"); return }
         Engine.mode = m; Engine.changed()
+        if (m == Engine.Mode.ROUTE && Engine.route.size >= 2) map.post { fitRoute() }
     }
 
     private fun refresh() {
@@ -330,7 +336,7 @@ class MainActivity : Activity() {
         pin.isDraggable = !routeMode
         val key = "${Engine.routeVersion}/${Engine.mode}/${Engine.loop}/${if (running) Engine.atStop else -2}/${Engine.finished}"
         if (key != drawnRouteKey) { drawnRouteKey = key; drawRoute() }
-        if (running && (Engine.curSpeed > 0) && !map.boundingBox.contains(here)) map.controller.animateTo(here)
+        if (running && Engine.curSpeed > 0 && !inVisibleArea(here)) focus(here)
         map.invalidate()
     }
 
@@ -433,7 +439,7 @@ class MainActivity : Activity() {
      * Spoofing: just center on the spoofed pin.
      */
     private fun locateMe(move: Boolean) {
-        if (Engine.running) { if (move) map.controller.animateTo(GeoPoint(Engine.lat, Engine.lng)); return }
+        if (Engine.running) { if (move) focus(GeoPoint(Engine.lat, Engine.lng)); return }
         if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
             if (move) { pendingLocate = true; requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 2) }
             return
@@ -473,7 +479,7 @@ class MainActivity : Activity() {
         meDot.setVisible(true)
         if (move) {
             if (Engine.mode == Engine.Mode.PIN) Engine.setPin(P(l.latitude, l.longitude))
-            map.controller.animateTo(gp, maxOf(map.zoomLevelDouble, 17.0), 600L)
+            focus(gp, maxOf(map.zoomLevelDouble, 17.0))
         }
         map.invalidate()
     }
@@ -546,7 +552,7 @@ class MainActivity : Activity() {
     }
 
     private fun goTo(p: P) {
-        map.controller.animateTo(GeoPoint(p.lat, p.lng), maxOf(map.zoomLevelDouble, 15.0), 600L)
+        focus(GeoPoint(p.lat, p.lng), maxOf(map.zoomLevelDouble, 15.0))
         if (Engine.mode == Engine.Mode.PIN) Engine.setPin(p)
     }
 
@@ -764,6 +770,56 @@ class MainActivity : Activity() {
     }
 
     private fun fmtNum(v: Double) = if (v == kotlin.math.floor(v)) v.toLong().toString() else String.format(Locale.US, "%.2f", v).trimEnd('0')
+
+    // ---------- map framing ----------
+
+    /** Screen band (y from, y to) not covered by the search bar or the bottom panel. */
+    private fun visibleBand(): Pair<Int, Int> {
+        val loc = IntArray(2)
+        findViewById<View>(R.id.btnFav).getLocationInWindow(loc)
+        val top = loc[1] + findViewById<View>(R.id.btnFav).height
+        val bottomView = if (joystick.visibility == View.VISIBLE) joystick else findViewById<View>(R.id.panel)
+        bottomView.getLocationInWindow(loc)
+        val mapLoc = IntArray(2).also { map.getLocationInWindow(it) }
+        val bottom = loc[1]
+        return (top - mapLoc[1]) to (bottom - mapLoc[1]).coerceAtLeast(top - mapLoc[1] + 1)
+    }
+
+    private fun inVisibleArea(gp: GeoPoint): Boolean {
+        val pt = map.projection.toPixels(gp, null)
+        val (top, bottom) = visibleBand()
+        return pt.x in 0..map.width && pt.y in top..bottom
+    }
+
+    /** Center [gp] in the visible band instead of the middle of the (partly covered) map. */
+    private fun focus(gp: GeoPoint, zoom: Double? = null, animate: Boolean = true) {
+        if (map.width == 0) { map.controller.setCenter(gp); return }
+        if (zoom != null && zoom != map.zoomLevelDouble) map.controller.setZoom(zoom)
+        map.controller.setCenter(map.mapCenter)   // refresh projection at the new zoom
+        val (top, bottom) = visibleBand()
+        val dy = map.height / 2 - (top + bottom) / 2
+        val proj = map.projection
+        val pt = proj.toPixels(gp, null)
+        val c = proj.fromPixels(pt.x, pt.y + dy) as GeoPoint
+        if (animate) map.controller.animateTo(c) else map.controller.setCenter(c)
+    }
+
+    /** Zoom and pan so every waypoint is inside the visible band. */
+    private fun fitRoute() {
+        val r = Engine.route
+        if (r.size < 2 || map.width == 0) return
+        val n = r.maxOf { it.lat }; val sLat = r.minOf { it.lat }
+        val e = r.maxOf { it.lng }; val w = r.minOf { it.lng }
+        val center = GeoPoint((n + sLat) / 2, (e + w) / 2)
+        map.controller.setCenter(center)
+        val (top, bottom) = visibleBand()
+        val proj = map.projection
+        val a = proj.toPixels(GeoPoint(n, w), null); val b = proj.toPixels(GeoPoint(sLat, e), null)
+        val boxW = maxOf(1, kotlin.math.abs(b.x - a.x)); val boxH = maxOf(1, kotlin.math.abs(b.y - a.y))
+        val fit = minOf(map.width * 0.8 / boxW, (bottom - top) * 0.75 / boxH)
+        val z = kotlin.math.floor(map.zoomLevelDouble + kotlin.math.ln(fit) / kotlin.math.ln(2.0)).coerceIn(3.0, 19.0)
+        focus(center, z, animate = false)
+    }
 
     // ---------- helpers ----------
 
