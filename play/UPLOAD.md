@@ -11,13 +11,13 @@ BACK IT UP. If you lose it, Google support can reset the upload key, but it's a 
 
 ## 1. Developer account
 play.google.com/console → sign up ($25 one-time), identity verification.
-New *personal* accounts must run a **closed test with at least 12 testers for 14 days** before production access is unlocked.
+Organization account (yours): no closed-test requirement, so you can go straight to Production. New *personal* accounts would have to run a **closed test with at least 12 testers for 14 days** before production access is unlocked.
 
 ## 2. Create app
 Create app → name "GEEPS: GPS Location Emulator", App, Free. Accept declarations.
 
 ## 3. App content (Policy → App content)
-- Privacy policy: hosted URL of privacy-policy.html
+- Privacy policy: https://granviladmin-lab.github.io/geeps-privacy/ (source: public repo granviladmin-lab/geeps-privacy; update both if the policy changes)
 - Ads: No ads
 - App access: All functionality available without special access.
   Instructions: "Enable Developer options, then select GEEPS under Select mock location app."

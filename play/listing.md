@@ -39,4 +39,4 @@ Map data © OpenStreetMap contributors.
 **Category:** Tools
 **Tags:** GPS, location, developer tools
 **Contact email:** (use your developer account email)
-**Privacy policy URL:** (where privacy-policy.html is hosted)
+**Privacy policy URL:** https://granviladmin-lab.github.io/geeps-privacy/
