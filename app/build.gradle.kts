@@ -1,5 +1,13 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
+}
+
+// Play upload key; lives in keys/ (never committed). Missing file = unsigned release.
+val keyProps = Properties().apply {
+    val f = rootProject.file("keys/keystore.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
 }
 
 android {
@@ -12,6 +20,22 @@ android {
         targetSdk = 36
         versionCode = 3
         versionName = "2.1"
+    }
+
+    signingConfigs {
+        if (keyProps.isNotEmpty()) create("upload") {
+            storeFile = file(keyProps.getProperty("storeFile"))
+            storePassword = keyProps.getProperty("storePassword")
+            keyAlias = keyProps.getProperty("keyAlias")
+            keyPassword = keyProps.getProperty("keyPassword")
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = false
+            if (keyProps.isNotEmpty()) signingConfig = signingConfigs.getByName("upload")
+        }
     }
 
     compileOptions {

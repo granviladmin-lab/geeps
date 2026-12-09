@@ -10,3 +10,8 @@ mkdir -p out
 cp app/build/outputs/apk/debug/app-debug.apk out/GEEPS.apk
 echo "APK: $(pwd)/out/GEEPS.apk"
 if [[ "${1:-}" == install ]]; then adb install -r out/GEEPS.apk; fi
+if [[ "${1:-}" == release ]]; then
+  ./gradlew --quiet bundleRelease
+  cp app/build/outputs/bundle/release/app-release.aab out/GEEPS.aab
+  echo "AAB: $(pwd)/out/GEEPS.aab"
+fi

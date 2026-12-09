@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="500" viewBox="0 0 1024 500">
+  <defs><radialGradient id="g" cx="78%" cy="50%" r="60%"><stop offset="0" stop-color="#14332C"/><stop offset="1" stop-color="#0E1116"/></radialGradient></defs>
+  <rect width="1024" height="500" fill="url(#g)"/>
+  <g stroke="#1B2A2A" stroke-width="1.5">
+    <path d="M0,100h1024M0,200h1024M0,300h1024M0,400h1024"/>
+    <path d="M100,0v500M200,0v500M300,0v500M400,0v500M500,0v500M600,0v500M700,0v500M800,0v500M900,0v500"/>
+  </g>
+  <path d="M640,380 C700,330 690,250 760,220 S860,170 900,110" fill="none" stroke="#2EE6A6" stroke-width="7" stroke-linecap="round" stroke-dasharray="1 0"/>
+  <circle cx="640" cy="380" r="12" fill="#fff" stroke="#2EE6A6" stroke-width="6"/>
+  <circle cx="900" cy="110" r="12" fill="#fff" stroke="#2EE6A6" stroke-width="6"/>
+  <ellipse cx="785" cy="262" rx="120" ry="40" fill="none" stroke="#2EE6A6" stroke-opacity="0.35" stroke-width="3"/>
+  <g transform="translate(730,120) scale(4.6)"><path fill="#2EE6A6" stroke="#0E1116" stroke-width="0.6" d="M12,2C8.13,2 5,5.13 5,9c0,5.25 7,13 7,13s7,-7.75 7,-13c0,-3.87 -3.13,-7 -7,-7zM12,11.5c-1.380,0 -2.5,-1.12 -2.5,-2.5s1.12,-2.5 2.5,-2.5 2.5,1.12 2.5,2.5 -1.12,2.5 -2.5,2.5z"/></g>
+  <text x="72" y="235" font-family="Inter, Roboto, sans-serif" font-weight="900" font-size="120" letter-spacing="14" fill="#2EE6A6">GEEPS</text>
+  <text x="76" y="300" font-family="Inter, Roboto, sans-serif" font-weight="500" font-size="34" fill="#E8EDF3">GPS location emulator</text>
+  <text x="76" y="348" font-family="Inter, Roboto, sans-serif" font-size="25" fill="#8A94A3">Pin · Timed routes · Joystick · Auto-expire</text>
+</svg>
