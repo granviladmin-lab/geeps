@@ -1,0 +1,615 @@
+package app.geeps
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.AppOpsManager
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.LocationManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
+import android.text.InputType
+import android.util.TypedValue
+import android.view.View
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.Switch
+import android.widget.TextView
+import android.widget.Toast
+import org.json.JSONArray
+import org.json.JSONObject
+import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapEventsReceiver
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.CustomZoomButtonsController
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.MapEventsOverlay
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.Locale
+
+class MainActivity : Activity() {
+    private lateinit var prefs: SharedPreferences
+    private lateinit var map: MapView
+    private lateinit var pin: Marker
+    private lateinit var routeLine: Polyline
+    private val wpMarkers = mutableListOf<Marker>()
+    private var drawnRouteVersion = -1
+
+    private lateinit var tabPin: TextView
+    private lateinit var tabRoute: TextView
+    private lateinit var status: TextView
+    private lateinit var coords: TextView
+    private lateinit var info: TextView
+    private lateinit var routeRow: View
+    private lateinit var btnLoop: TextView
+    private lateinit var speeds: LinearLayout
+    private lateinit var swDrift: Switch
+    private lateinit var swJoy: Switch
+    private lateinit var joystick: JoystickView
+    private lateinit var btnGo: Button
+
+    private var darkMap = false
+    private var pendingStart = false
+    private var pendingLocate = false
+    private var wasRunning = false
+    private lateinit var meDot: Marker
+
+    // Preset speeds in mph.
+    private val presets = listOf("Walk" to 3.0, "Jog" to 6.0, "Bike" to 12.0, "Car" to 35.0, "Highway" to 65.0)
+    private val speedChips = mutableListOf<TextView>()
+    private lateinit var customChip: TextView
+
+    private val onEngine: () -> Unit = { runOnUiThread { refresh() } }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Configuration.getInstance().load(this, getSharedPreferences("osmdroid", MODE_PRIVATE))
+        Configuration.getInstance().userAgentValue = "GEEPS-Android/1.0"
+        prefs = getSharedPreferences("geeps", MODE_PRIVATE)
+        if (!Engine.running) loadState()
+
+        setContentView(R.layout.activity_main)
+        bindViews()
+        setupMap()
+        setupControls()
+        applyInsets()
+        applyMapStyle()
+        if (resources.configuration.screenWidthDp > 600)
+            findViewById<View>(R.id.bottom).layoutParams.width = dp(460)
+        map.controller.setZoom(prefs.getFloat("zoom", 16f).toDouble())
+        map.controller.setCenter(GeoPoint(Engine.lat, Engine.lng))
+        refresh()
+    }
+
+    override fun onResume() { super.onResume(); map.onResume(); Engine.listen(onEngine); refresh(); locateMe(false) }
+    override fun onPause() { super.onPause(); map.onPause(); Engine.unlisten(onEngine); saveState() }
+
+    // ---------- setup ----------
+
+    private fun bindViews() {
+        map = findViewById(R.id.map)
+        tabPin = findViewById(R.id.tabPin)
+        tabRoute = findViewById(R.id.tabRoute)
+        status = findViewById(R.id.status)
+        coords = findViewById(R.id.coords)
+        info = findViewById(R.id.info)
+        routeRow = findViewById(R.id.routeRow)
+        btnLoop = findViewById(R.id.btnLoop)
+        speeds = findViewById(R.id.speeds)
+        swDrift = findViewById(R.id.swDrift)
+        swJoy = findViewById(R.id.swJoy)
+        joystick = findViewById(R.id.joystick)
+        btnGo = findViewById(R.id.btnGo)
+    }
+
+    private fun setupMap() {
+        map.setTileSource(TileSourceFactory.MAPNIK)
+        map.setMultiTouchControls(true)
+        map.zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
+        map.isTilesScaledToDpi = true
+        map.minZoomLevel = 3.0
+
+        routeLine = Polyline(map).apply {
+            outlinePaint.color = 0xFF2EE6A6.toInt()
+            outlinePaint.strokeWidth = 6 * resources.displayMetrics.density
+            outlinePaint.strokeCap = android.graphics.Paint.Cap.ROUND
+            isGeodesic = false
+            infoWindow = null
+        }
+        map.overlays.add(routeLine)
+
+        pin = Marker(map).apply {
+            icon = getDrawable(R.drawable.ic_pin)
+            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+            isDraggable = true
+            infoWindow = null
+            setOnMarkerClickListener { _, _ -> true }
+            setOnMarkerDragListener(object : Marker.OnMarkerDragListener {
+                override fun onMarkerDrag(m: Marker) {}
+                override fun onMarkerDragStart(m: Marker) {}
+                override fun onMarkerDragEnd(m: Marker) {
+                    if (Engine.mode == Engine.Mode.PIN) Engine.setPin(P(m.position.latitude, m.position.longitude))
+                    else refresh()
+                }
+            })
+        }
+
+        map.overlays.add(0, MapEventsOverlay(object : MapEventsReceiver {
+            override fun singleTapConfirmedHelper(p: GeoPoint): Boolean {
+                hideKeyboard()
+                if (Engine.mode == Engine.Mode.PIN) Engine.setPin(P(p.latitude, p.longitude))
+                else Engine.addWaypoint(P(p.latitude, p.longitude))
+                return true
+            }
+            override fun longPressHelper(p: GeoPoint): Boolean {
+                saveFavoriteDialog(P(p.latitude, p.longitude)); return true
+            }
+        }))
+        meDot = Marker(map).apply {
+            icon = getDrawable(R.drawable.me_dot)
+            setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+            infoWindow = null
+            setOnMarkerClickListener { _, _ -> true }
+            setVisible(false)
+        }
+        map.overlays.add(meDot)
+        map.overlays.add(pin)
+    }
+
+    private fun setupControls() {
+        tabPin.setOnClickListener { setMode(Engine.Mode.PIN) }
+        tabRoute.setOnClickListener { setMode(Engine.Mode.ROUTE) }
+        findViewById<View>(R.id.btnUndo).setOnClickListener { Engine.undoWaypoint() }
+        findViewById<View>(R.id.btnClear).setOnClickListener { Engine.clearRoute() }
+        btnLoop.setOnClickListener { Engine.loop = !Engine.loop; Engine.changed() }
+
+        presets.forEach { (name, mph) ->
+            val chip = chip("$name ${mph.toInt()}")
+            chip.tag = mph
+            chip.setOnClickListener { Engine.speed = mph * MPH; refresh() }
+            speedChips += chip
+            speeds.addView(chip)
+        }
+        customChip = chip("Custom")
+        customChip.setOnClickListener { customSpeedDialog() }
+        speeds.addView(customChip)
+
+        swDrift.isChecked = Engine.drift
+        swDrift.setOnCheckedChangeListener { _, on -> Engine.drift = on; refresh() }
+        swJoy.isChecked = prefs.getBoolean("joy", false)
+        swJoy.setOnCheckedChangeListener { _, _ -> refresh() }
+        joystick.onMove = { x, y -> Engine.joyX = x; Engine.joyY = y }
+
+        btnGo.setOnClickListener { if (Engine.running) stopSpoof() else startSpoof() }
+
+        val search = findViewById<EditText>(R.id.search)
+        search.setOnEditorActionListener { v, id, _ ->
+            if (id == EditorInfo.IME_ACTION_SEARCH) { doSearch(v.text.toString()); true } else false
+        }
+        findViewById<ImageButton>(R.id.btnSearch).setOnClickListener { doSearch(search.text.toString()) }
+        findViewById<ImageButton>(R.id.btnFav).setOnClickListener { favoritesDialog() }
+        findViewById<ImageButton>(R.id.btnCenter).setOnClickListener { locateMe(true) }
+        findViewById<ImageButton>(R.id.btnLayer).setOnClickListener {
+            darkMap = !darkMap; applyMapStyle(); prefs.edit().putBoolean("dark", darkMap).apply()
+        }
+    }
+
+    private fun chip(text: String) = TextView(this, null, 0, R.style.Chip).apply {
+        this.text = text
+        layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply { marginEnd = dp(8) }
+    }
+
+    private fun applyInsets() {
+        val overlay = findViewById<FrameLayout>(R.id.overlay)
+        overlay.setOnApplyWindowInsetsListener { v, insets ->
+            val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+            val ime = insets.getInsets(WindowInsets.Type.ime())
+            v.setPadding(bars.left, bars.top, bars.right, maxOf(bars.bottom, ime.bottom))
+            insets
+        }
+    }
+
+    private fun applyMapStyle() {
+        darkMap = prefs.getBoolean("dark", darkMap)
+        map.overlayManager.tilesOverlay.setColorFilter(if (darkMap) DARK_TILES else null)
+        map.overlayManager.tilesOverlay.loadingBackgroundColor = if (darkMap) 0xFF0E1116.toInt() else 0xFFE8E4DC.toInt()
+        window.insetsController?.setSystemBarsAppearance(
+            if (darkMap) 0 else WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+            WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS)
+        map.invalidate()
+    }
+
+    // ---------- state ----------
+
+    private fun setMode(m: Engine.Mode) {
+        if (Engine.running) { toast("Stop spoofing to switch modes"); return }
+        Engine.mode = m; Engine.changed()
+    }
+
+    private fun refresh() {
+        val running = Engine.running
+        val routeMode = Engine.mode == Engine.Mode.ROUTE
+
+        Engine.error?.let { msg -> Engine.error = null; mockSetupDialog(msg) }
+
+        tabPin.isSelected = !routeMode
+        tabRoute.isSelected = routeMode
+        tabPin.isEnabled = !running || !routeMode
+        tabRoute.isEnabled = !running || routeMode
+
+        status.text = if (running) "● LIVE" else "○ IDLE"
+        status.setTextColor(getColor(if (running) R.color.accent else R.color.muted))
+        coords.text = String.format(Locale.US, "%.6f, %.6f", Engine.lat, Engine.lng)
+
+        info.text = when {
+            routeMode -> {
+                val n = Engine.route.size
+                if (n < 2) "Tap the map to add waypoints ($n so far)"
+                else {
+                    val len = Engine.routeLength()
+                    val eta = len / Engine.speed
+                    val head = if (running && Engine.finished) "Route finished · " else ""
+                    "$head$n waypoints · ${fmtDist(len)} · ${fmtTime(eta)} at ${fmtSpeed(Engine.speed)}"
+                }
+            }
+            running && swJoy.isChecked -> "Drag the joystick to walk · ${fmtSpeed(Engine.speed)} max"
+            running -> "Tap or drag the pin to teleport"
+            else -> "Tap the map to drop the pin · long-press to save a favorite"
+        }
+
+        routeRow.visibility = if (routeMode) View.VISIBLE else View.GONE
+        btnLoop.isSelected = Engine.loop
+        swJoy.visibility = if (routeMode) View.INVISIBLE else View.VISIBLE
+        val showJoy = running && !routeMode && swJoy.isChecked
+        joystick.visibility = if (showJoy) View.VISIBLE else View.GONE
+        if (!showJoy) { Engine.joyX = 0f; Engine.joyY = 0f }
+
+        var matched = false
+        speedChips.forEach { c ->
+            val on = kotlin.math.abs((c.tag as Double) * MPH - Engine.speed) < 0.01
+            c.isSelected = on; matched = matched || on
+        }
+        customChip.isSelected = !matched
+        customChip.text = if (matched) "Custom" else "Custom ${fmtSpeed(Engine.speed)}"
+
+        btnGo.text = if (running) "STOP" else "START SPOOFING"
+        btnGo.setBackgroundResource(if (running) R.drawable.btn_stop else R.drawable.btn_go)
+
+        // Map overlays
+        val here = GeoPoint(Engine.lat, Engine.lng)
+        if (running) meDot.setVisible(false)
+        if (wasRunning && !running) map.postDelayed({ locateMe(false) }, 1500)
+        wasRunning = running
+        pin.position = here
+        pin.setVisible(!routeMode || running || Engine.route.isEmpty())
+        pin.isDraggable = !routeMode
+        if (drawnRouteVersion != Engine.routeVersion || routeLine.actualPoints.size != routeDrawPoints().size) drawRoute()
+        if (running && (Engine.curSpeed > 0) && !map.boundingBox.contains(here)) map.controller.animateTo(here)
+        map.invalidate()
+    }
+
+    private fun routeDrawPoints(): List<GeoPoint> {
+        val pts = Engine.route.map { GeoPoint(it.lat, it.lng) }.toMutableList()
+        if (Engine.loop && pts.size > 2) pts += pts.first()
+        return if (Engine.mode == Engine.Mode.ROUTE) pts else emptyList()
+    }
+
+    private fun drawRoute() {
+        drawnRouteVersion = Engine.routeVersion
+        routeLine.setPoints(routeDrawPoints())
+        wpMarkers.forEach { map.overlays.remove(it) }
+        wpMarkers.clear()
+        if (Engine.mode == Engine.Mode.ROUTE) {
+            Engine.route.forEach { p ->
+                val m = Marker(map).apply {
+                    position = GeoPoint(p.lat, p.lng)
+                    icon = getDrawable(R.drawable.wp)
+                    setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_CENTER)
+                    infoWindow = null
+                    setOnMarkerClickListener { _, _ -> true }
+                }
+                wpMarkers += m
+                map.overlays.add(map.overlays.indexOf(pin), m)
+            }
+        }
+    }
+
+    private fun loadState() {
+        Engine.lat = prefs.getString("lat", null)?.toDoubleOrNull() ?: Engine.lat
+        Engine.lng = prefs.getString("lng", null)?.toDoubleOrNull() ?: Engine.lng
+        Engine.speed = prefs.getFloat("speed", Engine.speed.toFloat()).toDouble()
+        Engine.drift = prefs.getBoolean("drift", true)
+        Engine.loop = prefs.getBoolean("loop", false)
+        Engine.mode = if (prefs.getString("mode", "PIN") == "ROUTE") Engine.Mode.ROUTE else Engine.Mode.PIN
+        val r = prefs.getString("route", "") ?: ""
+        Engine.setRoute(r.split(";").mapNotNull { s ->
+            val ab = s.split(","); if (ab.size == 2) P(ab[0].toDouble(), ab[1].toDouble()) else null
+        })
+    }
+
+    private fun saveState() {
+        prefs.edit()
+            .putString("lat", Engine.lat.toString()).putString("lng", Engine.lng.toString())
+            .putFloat("speed", Engine.speed.toFloat())
+            .putBoolean("drift", Engine.drift).putBoolean("loop", Engine.loop)
+            .putBoolean("joy", swJoy.isChecked)
+            .putString("mode", Engine.mode.name)
+            .putString("route", Engine.route.joinToString(";") { "${it.lat},${it.lng}" })
+            .putFloat("zoom", map.zoomLevelDouble.toFloat())
+            .apply()
+    }
+
+    // ---------- start / stop ----------
+
+    private fun startSpoof() {
+        if (Engine.mode == Engine.Mode.ROUTE && Engine.route.size < 2) { toast("Add at least 2 waypoints"); return }
+        if (!mockAllowed()) { mockSetupDialog(null); return }
+        val need = mutableListOf<String>()
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED)
+            need += Manifest.permission.ACCESS_FINE_LOCATION
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            need += Manifest.permission.POST_NOTIFICATIONS
+        if (need.isNotEmpty()) { pendingStart = true; requestPermissions(need.toTypedArray(), 1); return }
+        saveState()
+        startForegroundService(Intent(this, MockService::class.java))
+    }
+
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(code, perms, results)
+        if (pendingLocate) {
+            pendingLocate = false
+            if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) locateMe(true)
+            else toast("Location permission is needed to find you")
+            return
+        }
+        if (!pendingStart) return
+        pendingStart = false
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) startSpoof()
+        else toast("GEEPS needs location permission to run in the background")
+    }
+
+    /**
+     * Idle: find the real location, show the blue dot, and (if [move]) snap the pin and map there.
+     * Spoofing: just center on the spoofed pin.
+     */
+    private fun locateMe(move: Boolean) {
+        if (Engine.running) { if (move) map.controller.animateTo(GeoPoint(Engine.lat, Engine.lng)); return }
+        if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+            if (move) { pendingLocate = true; requestPermissions(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION), 2) }
+            return
+        }
+        val lm = getSystemService(LocationManager::class.java)
+        val names = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 31) names += LocationManager.FUSED_PROVIDER
+        names += LocationManager.GPS_PROVIDER
+        names += LocationManager.NETWORK_PROVIDER
+        val providers = names.filter { try { lm.isProviderEnabled(it) } catch (_: Exception) { false } }
+        if (providers.isEmpty()) { if (move) toast("Turn on Location in quick settings"); return }
+
+        // Instant answer from a recent real (non-mock) fix, then refine with a fresh one.
+        val recent = providers.mapNotNull { try { lm.getLastKnownLocation(it) } catch (_: Exception) { null } }
+            .filter { !isMock(it) && android.os.SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos < 120_000_000_000L }
+            .maxByOrNull { it.elapsedRealtimeNanos }
+        if (recent != null) showReal(recent, move)
+        else if (move) toast("Finding your location…")
+
+        var moveOnFix = move && recent == null
+        val onFix: (android.location.Location?) -> Unit = { loc ->
+            if (loc != null && !isMock(loc) && !Engine.running) { showReal(loc, moveOnFix); moveOnFix = false }
+            else if (loc == null && recent == null && move) toast("Couldn't get a GPS fix")
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 30) lm.getCurrentLocation(providers[0], null, mainExecutor) { onFix(it) }
+            else @Suppress("DEPRECATION") lm.requestSingleUpdate(providers[0], { onFix(it) }, mainLooper)
+        } catch (_: Exception) {}
+    }
+
+    private fun isMock(l: android.location.Location) =
+        if (Build.VERSION.SDK_INT >= 31) l.isMock else @Suppress("DEPRECATION") l.isFromMockProvider
+
+    private fun showReal(l: android.location.Location, move: Boolean) {
+        val gp = GeoPoint(l.latitude, l.longitude)
+        meDot.position = gp
+        meDot.setVisible(true)
+        if (move) {
+            if (Engine.mode == Engine.Mode.PIN) Engine.setPin(P(l.latitude, l.longitude))
+            map.controller.animateTo(gp, maxOf(map.zoomLevelDouble, 17.0), 600L)
+        }
+        map.invalidate()
+    }
+
+    private fun stopSpoof() = stopService(Intent(this, MockService::class.java))
+
+    private fun mockAllowed(): Boolean {
+        val ops = getSystemService(AppOpsManager::class.java)
+        val mode = if (Build.VERSION.SDK_INT >= 29)
+            ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), packageName)
+        else @Suppress("DEPRECATION") ops.checkOpNoThrow(AppOpsManager.OPSTR_MOCK_LOCATION, Process.myUid(), packageName)
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun mockSetupDialog(err: String?) {
+        AlertDialog.Builder(this)
+            .setTitle("One-time setup")
+            .setMessage((err?.let { "$it\n\n" } ?: "") +
+                "Android only lets the selected mock location app change your GPS.\n\n" +
+                "1. Settings → About phone → tap Build number 7 times\n" +
+                "2. Settings → System → Developer options\n" +
+                "3. Select mock location app → GEEPS\n\n" +
+                "Then come back and press Start.")
+            .setPositiveButton("Open Developer options") { _, _ ->
+                try { startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)) }
+                catch (_: ActivityNotFoundException) { startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS)) }
+            }
+            .setNegativeButton("Later", null)
+            .show()
+    }
+
+    // ---------- search ----------
+
+    private fun doSearch(q0: String) {
+        val q = q0.trim()
+        if (q.isEmpty()) return
+        hideKeyboard()
+        parseCoords(q)?.let { goTo(it); return }
+        toast("Searching…")
+        Thread {
+            val hit = try { geocode(q) } catch (_: Exception) { null }
+            runOnUiThread { if (hit == null) toast("Nothing found for \"$q\"") else goTo(hit) }
+        }.start()
+    }
+
+    private fun parseCoords(s: String): P? {
+        val m = Regex("""^\s*(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)\s*$""").find(s) ?: return null
+        val lat = m.groupValues[1].toDouble(); val lng = m.groupValues[2].toDouble()
+        return if (lat in -90.0..90.0 && lng in -180.0..180.0) P(lat, lng) else null
+    }
+
+    private fun geocode(q: String): P? {
+        if (Geocoder.isPresent()) {
+            try {
+                @Suppress("DEPRECATION")
+                val r = Geocoder(this, Locale.getDefault()).getFromLocationName(q, 1)
+                if (!r.isNullOrEmpty()) return P(r[0].latitude, r[0].longitude)
+            } catch (_: Exception) {}
+        }
+        // Fallback: OpenStreetMap Nominatim.
+        val url = URL("https://nominatim.openstreetmap.org/search?format=json&limit=1&q=" + URLEncoder.encode(q, "UTF-8"))
+        val c = url.openConnection() as HttpURLConnection
+        c.setRequestProperty("User-Agent", "GEEPS-Android/1.0")
+        c.connectTimeout = 8000; c.readTimeout = 8000
+        val body = c.inputStream.bufferedReader().use { it.readText() }
+        val arr = JSONArray(body)
+        if (arr.length() == 0) return null
+        val o = arr.getJSONObject(0)
+        return P(o.getString("lat").toDouble(), o.getString("lon").toDouble())
+    }
+
+    private fun goTo(p: P) {
+        map.controller.animateTo(GeoPoint(p.lat, p.lng), maxOf(map.zoomLevelDouble, 15.0), 600L)
+        if (Engine.mode == Engine.Mode.PIN) Engine.setPin(p)
+    }
+
+    // ---------- favorites ----------
+
+    private fun favorites(): JSONArray = JSONArray(prefs.getString("favs", "[]"))
+
+    private fun favoritesDialog() {
+        val favs = favorites()
+        val names = mutableListOf("★  Save current pin…")
+        for (i in 0 until favs.length()) names += favs.getJSONObject(i).getString("name")
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(if (favs.length() == 0) "Favorites" else "Favorites · long-press to delete")
+            .setItems(names.toTypedArray()) { _, which ->
+                if (which == 0) saveFavoriteDialog(P(Engine.lat, Engine.lng))
+                else favs.getJSONObject(which - 1).let { goTo(P(it.getDouble("lat"), it.getDouble("lng"))) }
+            }
+            .setNegativeButton("Close", null)
+            .show()
+        dlg.listView.setOnItemLongClickListener { _, _, pos, _ ->
+            if (pos == 0) return@setOnItemLongClickListener false
+            val name = names[pos]
+            AlertDialog.Builder(this).setMessage("Delete \"$name\"?")
+                .setPositiveButton("Delete") { _, _ ->
+                    favs.remove(pos - 1)
+                    prefs.edit().putString("favs", favs.toString()).apply()
+                    dlg.dismiss(); favoritesDialog()
+                }
+                .setNegativeButton("Cancel", null).show()
+            true
+        }
+    }
+
+    private fun saveFavoriteDialog(p: P) {
+        val input = EditText(this).apply {
+            hint = "Name"; inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+            setSingleLine()
+        }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(input) }
+        AlertDialog.Builder(this)
+            .setTitle("Save favorite")
+            .setMessage(String.format(Locale.US, "%.6f, %.6f", p.lat, p.lng))
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val name = input.text.toString().trim().ifEmpty { String.format(Locale.US, "%.4f, %.4f", p.lat, p.lng) }
+                val favs = favorites().put(JSONObject().put("name", name).put("lat", p.lat).put("lng", p.lng))
+                prefs.edit().putString("favs", favs.toString()).apply()
+                toast("Saved \"$name\"")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun customSpeedDialog() {
+        val input = EditText(this).apply {
+            hint = "mph"; inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(String.format(Locale.US, "%.1f", Engine.speed / MPH)); selectAll()
+        }
+        val box = FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(input) }
+        AlertDialog.Builder(this)
+            .setTitle("Custom speed (mph)")
+            .setView(box)
+            .setPositiveButton("Set") { _, _ ->
+                val v = input.text.toString().toDoubleOrNull()
+                if (v != null && v > 0 && v <= 500) { Engine.speed = v * MPH; refresh() } else toast("Enter 0–500 mph")
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    // ---------- helpers ----------
+
+    private fun fmtSpeed(ms: Double): String {
+        val mph = ms / MPH
+        return if (mph < 10) String.format(Locale.US, "%.1f mph", mph) else String.format(Locale.US, "%.0f mph", mph)
+    }
+
+    private fun fmtDist(m: Double): String {
+        val mi = m / 1609.344
+        return if (mi < 0.1) String.format(Locale.US, "%.0f ft", m * 3.28084) else String.format(Locale.US, "%.2f mi", mi)
+    }
+
+    private fun fmtTime(s: Double): String {
+        val t = s.toLong()
+        return when {
+            t < 60 -> "${t}s"
+            t < 3600 -> "${t / 60} min"
+            else -> "${t / 3600} h ${(t % 3600) / 60} min"
+        }
+    }
+
+    private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun hideKeyboard() {
+        getSystemService(InputMethodManager::class.java).hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        currentFocus?.clearFocus()
+    }
+
+    companion object {
+        const val MPH = 0.44704
+        // Inverted, slightly desaturated and cooled tiles for a night map.
+        private val DARK_TILES = android.graphics.ColorMatrixColorFilter(floatArrayOf(
+            -0.85f, -0.10f, -0.05f, 0f, 235f,
+            -0.10f, -0.80f, -0.05f, 0f, 240f,
+            -0.10f, -0.10f, -0.70f, 0f, 245f,
+            0f, 0f, 0f, 1f, 0f))
+    }
+}
