@@ -61,6 +61,7 @@ class MainActivity : Activity() {
     private lateinit var routeRow: View
     private lateinit var btnLoop: TextView
     private lateinit var btnTravel: TextView
+    private lateinit var btnExpire: TextView
     private lateinit var speeds: LinearLayout
     private lateinit var swDrift: Switch
     private lateinit var swJoy: Switch
@@ -115,6 +116,7 @@ class MainActivity : Activity() {
         routeRow = findViewById(R.id.routeRow)
         btnLoop = findViewById(R.id.btnLoop)
         btnTravel = findViewById(R.id.btnTravel)
+        btnExpire = findViewById(R.id.btnExpire)
         speeds = findViewById(R.id.speeds)
         swDrift = findViewById(R.id.swDrift)
         swJoy = findViewById(R.id.swJoy)
@@ -189,6 +191,7 @@ class MainActivity : Activity() {
         }
         btnLoop.setOnClickListener { Engine.loop = !Engine.loop; Engine.changed() }
         btnTravel.setOnClickListener { Engine.travel = !Engine.travel; Engine.changed() }
+        btnExpire.setOnClickListener { expiryDialog() }
         findViewById<View>(R.id.btnSchedule).setOnClickListener { scheduleDialog() }
 
         presets.forEach { (name, mph) ->
@@ -285,12 +288,20 @@ class MainActivity : Activity() {
                 }
             }
             running && swJoy.isChecked -> "Drag the joystick to walk · ${fmtSpeed(Engine.speed)} max"
+            running && Engine.pinExpiry > 0 -> "Pin expires in ${Engine.clock(Engine.expireLeft)} · then your real location returns"
             running -> "Tap or drag the pin to teleport"
             else -> "Tap the map to drop the pin · long-press to save a favorite"
         }
 
         routeRow.visibility = if (routeMode) View.VISIBLE else View.GONE
         btnLoop.isSelected = Engine.loop
+        btnExpire.visibility = if (routeMode) View.GONE else View.VISIBLE
+        btnExpire.isSelected = Engine.pinExpiry > 0
+        btnExpire.text = when {
+            Engine.pinExpiry == 0 -> "Expires: never"
+            running -> "Expires in ${Engine.clock(Engine.expireLeft)}"
+            else -> "Expires after ${fmtExpiry(Engine.pinExpiry)}"
+        }
         btnTravel.text = if (Engine.travel) "Drive between" else "Jump between"
         swJoy.visibility = if (routeMode) View.INVISIBLE else View.VISIBLE
         val showJoy = running && !routeMode && swJoy.isChecked
@@ -312,6 +323,7 @@ class MainActivity : Activity() {
         val here = GeoPoint(Engine.lat, Engine.lng)
         if (running) meDot.setVisible(false)
         if (wasRunning && !running) map.postDelayed({ locateMe(false) }, 1500)
+        if (wasRunning && !running && Engine.expired) toast("Pin expired · real location restored")
         wasRunning = running
         pin.position = here
         pin.setVisible(!routeMode || running || Engine.route.isEmpty())
@@ -366,6 +378,7 @@ class MainActivity : Activity() {
         Engine.mode = if (prefs.getString("mode", "PIN") == "ROUTE") Engine.Mode.ROUTE else Engine.Mode.PIN
         val r = prefs.getString("route", "") ?: ""
         Engine.travel = prefs.getBoolean("travel", true)
+        Engine.pinExpiry = prefs.getInt("expiry", 0)
         Engine.setRoute(r.split(";").mapNotNull { s ->
             val ab = s.split(",")
             if (ab.size >= 2) P(ab[0].toDouble(), ab[1].toDouble(), ab.getOrNull(2)?.toIntOrNull() ?: 0) else null
@@ -380,6 +393,7 @@ class MainActivity : Activity() {
             .putBoolean("joy", swJoy.isChecked)
             .putString("mode", Engine.mode.name)
             .putBoolean("travel", Engine.travel)
+            .putInt("expiry", Engine.pinExpiry)
             .putString("route", Engine.route.joinToString(";") { "${it.lat},${it.lng},${it.dwell}" })
             .putFloat("zoom", map.zoomLevelDouble.toFloat())
             .apply()
@@ -678,6 +692,46 @@ class MainActivity : Activity() {
             .setNegativeButton("Cancel", null)
         if (!Engine.running) b.setNeutralButton("Delete") { _, _ -> Engine.removeWaypoint(i) }
         b.show()
+    }
+
+    private fun expiryDialog() {
+        val input = EditText(this).apply {
+            hint = "Minutes (0 = no expiration)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+            setText(fmtNum(Engine.pinExpiry / 60.0))
+            setSelectAllOnFocus(true)
+        }
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        listOf(0, 5, 15, 30, 60, 120, 240).forEach { m ->
+            row.addView(chip(if (m == 0) "Never" else if (m < 60) "$m min" else "${m / 60} h").apply {
+                setOnClickListener { input.setText("$m"); input.setSelection(input.text.length) }
+            })
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(22), dp(4), dp(22), 0)
+            addView(TextView(this@MainActivity).apply {
+                text = if (Engine.running) "Changing it restarts the countdown from now."
+                       else "When it runs out, spoofing stops and your real location comes back."
+                setTextColor(getColor(R.color.muted))
+            })
+            addView(input)
+            addView(android.widget.HorizontalScrollView(this@MainActivity).apply {
+                isHorizontalScrollBarEnabled = false
+                setPadding(0, dp(8), 0, 0)
+                addView(row)
+            })
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Pin expiration")
+            .setView(box)
+            .setPositiveButton("Set") { _, _ ->
+                val min = input.text.toString().trim().ifEmpty { "0" }.toDoubleOrNull()
+                if (min == null || min < 0 || min > 7 * 24 * 60) toast("Enter 0 to 10080 minutes")
+                else Engine.setExpiry(kotlin.math.round(min * 60).toInt())
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun scheduleDialog() {

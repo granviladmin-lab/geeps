@@ -180,6 +180,12 @@
                     android:textColor="@color/muted"
                     android:textSize="13sp" />
 
+                <TextView
+                    android:id="@+id/btnExpire"
+                    style="@style/Chip"
+                    android:layout_marginTop="10dp"
+                    android:text="Expires: never" />
+
                 <HorizontalScrollView
                     android:id="@+id/routeRow"
                     android:layout_width="match_parent"

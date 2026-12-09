@@ -42,6 +42,13 @@ object Engine {
     var bearing = 0f
     var curSpeed = 0f
     var finished = false
+
+    // Pin expiry: stop spoofing after this many seconds in Pin mode. 0 = never.
+    var pinExpiry = 0
+    var expireLeft = 0.0
+        private set
+    var expired = false
+        private set
     var error: String? = null
 
     private var seg = 0        // segment being driven: route[seg] -> route[next(seg)]
@@ -94,7 +101,17 @@ object Engine {
     fun routeDuration(): Double = totalDwell() + if (travel) routeLength() / speed else 0.0
 
     /** Called when spoofing begins. */
+    fun setExpiry(seconds: Int) {
+        pinExpiry = seconds.coerceAtLeast(0)
+        if (running) expireLeft = pinExpiry.toDouble()   // restart the countdown from now
+        changed()
+    }
+
+    fun expiryActive() = mode == Mode.PIN && pinExpiry > 0
+
     fun start() {
+        expired = false
+        expireLeft = pinExpiry.toDouble()
         finished = false
         curSpeed = 0f
         dx = 0.0; dy = 0.0
@@ -108,6 +125,10 @@ object Engine {
 
     fun tick(dt: Double) {
         curSpeed = 0f
+        if (expiryActive() && !expired) {
+            expireLeft -= dt
+            if (expireLeft <= 0) { expireLeft = 0.0; expired = true }
+        }
         when (mode) {
             Mode.ROUTE -> if (route.size >= 2 && !finished) advanceRoute(dt)
             Mode.PIN -> {

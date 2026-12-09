@@ -75,6 +75,7 @@ class MockService : Service() {
             val now = SystemClock.elapsedRealtime()
             Engine.tick((now - last) / 1000.0)
             last = now
+            if (Engine.expired) { expiredNotice(); stopSelf(); return }
             push()
             if (++ticks % 4 == 0) updateNotification()
             Engine.changed()
@@ -153,6 +154,7 @@ class MockService : Service() {
         val text = String.format(Locale.US, "%.5f, %.5f", Engine.lat, Engine.lng) +
             when {
                 Engine.mode == Engine.Mode.ROUTE -> " · " + Engine.routeStatus()
+                Engine.expiryActive() -> " · expires in " + Engine.clock(Engine.expireLeft)
                 Engine.curSpeed > 0 -> String.format(Locale.US, " · %.0f mph", Engine.curSpeed / 0.44704)
                 else -> ""
             }
@@ -167,7 +169,31 @@ class MockService : Service() {
             .build()
     }
 
+    /** Leave a dismissible note that spoofing ended on its own. */
+    private fun expiredNotice() {
+        val open = PendingIntent.getActivity(this, 0,
+            Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val n = Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notif)
+            .setContentTitle("GEEPS pin expired")
+            .setContentText("Spoofing stopped after ${fmtExpiry(Engine.pinExpiry)}. Your real location is back.")
+            .setContentIntent(open)
+            .setAutoCancel(true)
+            .build()
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID + 1, n)
+    }
+
     private fun updateNotification() {
         getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification())
     }
+}
+
+/** "30 min", "1 h 15 min", "45s" */
+fun fmtExpiry(sec: Int): String = when {
+    sec <= 0 -> "never"
+    sec >= 3600 && sec % 3600 == 0 -> "${sec / 3600} h"
+    sec >= 3600 -> "${sec / 3600} h ${(sec % 3600) / 60} min"
+    sec % 60 == 0 -> "${sec / 60} min"
+    sec < 60 -> "${sec}s"
+    else -> "${sec / 60}m ${sec % 60}s"
 }
