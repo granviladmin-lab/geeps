@@ -1,7 +1,7 @@
 # Uploading GEEPS to Google Play
 
 Files:
-- `../out/GEEPS.aab` (signed release bundle; rebuild with `./build.sh release`)
+- `../out/com.geeps.myapp.aab` (signed release bundle; rebuild with `./build.sh release`)
 - `graphics/icon-512.png`, `graphics/feature-1024x500.png`
 - `screenshots/` 1–5 (1080×2085, phone): pin + expiry, timed route, route running, schedule, dark map + joystick
 - `listing.md` (copy-paste text), `privacy-policy.html` (must be hosted at a public URL)
@@ -37,7 +37,7 @@ Create app → name "GEEPS: GPS Location Emulator", App, Free. Accept declaratio
 Paste from listing.md, upload the icon, feature graphic and screenshots. Category: Tools.
 
 ## 5. Release
-Testing → Closed testing → create track → Create release → upload GEEPS.aab
+Testing → Closed testing → create track → Create release → upload com.geeps.myapp.aab
 → opt in to Play App Signing (default) → release notes "First release" → add tester emails → roll out.
 After 14 days with at least 12 testers: Production → Create release (promote the same build).
 

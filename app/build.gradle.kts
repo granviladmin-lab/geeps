@@ -15,7 +15,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "app.geeps"
+        applicationId = "com.geeps.myapp"
         minSdk = 26
         targetSdk = 36
         versionCode = 4

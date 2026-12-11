@@ -12,6 +12,6 @@ echo "APK: $(pwd)/out/GEEPS.apk"
 if [[ "${1:-}" == install ]]; then adb install -r out/GEEPS.apk; fi
 if [[ "${1:-}" == release ]]; then
   ./gradlew --quiet bundleRelease
-  cp app/build/outputs/bundle/release/app-release.aab out/GEEPS.aab
-  echo "AAB: $(pwd)/out/GEEPS.aab"
+  cp app/build/outputs/bundle/release/app-release.aab out/com.geeps.myapp.aab
+  echo "AAB: $(pwd)/out/com.geeps.myapp.aab"
 fi

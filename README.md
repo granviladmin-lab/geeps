@@ -20,7 +20,7 @@ Fakes the device's location system-wide through Android's mock location API (GPS
 
 GEEPS shows these steps and a button to Developer options if it isn't selected yet.
 
-Over USB you can skip step 2 with `adb shell appops set app.geeps android:mock_location allow`.
+Over USB you can skip step 2 with `adb shell appops set com.geeps.myapp android:mock_location allow`.
 
 ## Build
     ./build.sh            # → out/GEEPS.apk
