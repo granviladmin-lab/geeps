@@ -32,3 +32,7 @@ Kotlin, AGP 9.4.1, minSdk 26, targetSdk 36, osmdroid 6.1.20. Sources are in `app
 ## Limits
 - Apps can still tell a location is mocked: Android sets `isMock` on every fix, and banking or anti-cheat apps check it. That needs root, which this app doesn't use.
 - The joystick is in-app only. It doesn't float over other apps.
+
+## Privacy
+
+GEEPS collects no data. See [PRIVACY.md](PRIVACY.md).
